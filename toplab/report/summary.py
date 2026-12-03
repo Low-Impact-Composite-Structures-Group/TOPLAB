@@ -64,6 +64,17 @@ def get_scenario_summary(run: RunResult) -> Dict[str, Any]:
 
     if run.validation_results:
         summary['validation'] = run.validation_results
+    if run.delivery:
+        summary['consumer_delivery'] = {
+            str(name): {
+                'first_pressure_failure_s': item.first_failure_s,
+                'minimum_pressure_margin_pa': item.minimum_pressure_margin_pa,
+                'sampling_interval_s': item.sample_interval_s,
+                'mass_delivery_complete': item.mass_delivery_complete,
+                'conditioning': 'ideal_unlimited_heating_and_cooling',
+            }
+            for name, item in run.delivery.items()
+        }
 
     return summary
 
@@ -80,6 +91,25 @@ def get_comprehensive_analysis_summary(run: RunResult) -> Dict[str, Any]:
         'tank_count': len(run.tank_geometries),
         'tanks': {}
     }
+    if run.delivery:
+        from dataclasses import asdict
+        from toplab.post.consumer import consumer_ohex_summary
+        ohex_summary = consumer_ohex_summary(run)
+        consumer_energy = {}
+        for name, metrics in ohex_summary.items():
+            for index, tank_metrics in metrics["tanks"].items():
+                consumer_energy[index] = consumer_energy.get(index, 0.0) + tank_metrics.net_energy_j
+        summary['consumer_ohex'] = {
+            str(name): {
+                'total': asdict(metrics['total']),
+                'tank_allocations': {str(run.network.tank_ids[index]): asdict(tank_metrics)
+                                     for index, tank_metrics in metrics['tanks'].items()},
+            }
+            for name, metrics in ohex_summary.items()
+        }
+    else:
+        ohex_summary = {}
+        consumer_energy = {}
 
     for tank_idx in range(len(run.tank_geometries)):
         tank_name = f"Tank_{tank_idx + 1}"
@@ -181,12 +211,15 @@ def get_comprehensive_analysis_summary(run: RunResult) -> Dict[str, Any]:
 
         fuel_energy_mj = fuel_mass_kg * 120.0  # H2 LHV ~120 MJ/kg
 
-        qdot_ohex = calculate_ohex_requirements(run, tank_idx)
-        if len(qdot_ohex) == len(times_array) and len(times_array) > 1:
-            dt = np.diff(times_array)
-            ohex_energy_mj = float(np.sum(np.asarray(qdot_ohex[:-1]) * dt)) / 1e6
+        if run.delivery:
+            ohex_energy_mj = consumer_energy.get(tank_idx, 0.0) / 1e6
         else:
-            ohex_energy_mj = 0.0
+            qdot_ohex = calculate_ohex_requirements(run, tank_idx)
+            if len(qdot_ohex) == len(times_array) and len(times_array) > 1:
+                dt = np.diff(times_array)
+                ohex_energy_mj = float(np.sum(np.asarray(qdot_ohex[:-1]) * dt)) / 1e6
+            else:
+                ohex_energy_mj = 0.0
 
         qdot_ihex = calculate_ihex_requirements(run, tank_idx)
         if len(qdot_ihex) == len(times_array) and len(times_array) > 1:
@@ -207,6 +240,11 @@ def get_comprehensive_analysis_summary(run: RunResult) -> Dict[str, Any]:
             'ihex_energy_MJ':         ihex_energy_mj,
             'total_energy_MJ':        total_energy_mj,
         }
+        if run.delivery:
+            postprocessed_outputs['ohex_by_consumer'] = {
+                str(name): asdict(metrics['tanks'][tank_idx])
+                for name, metrics in ohex_summary.items() if tank_idx in metrics['tanks']
+            }
 
         summary['tanks'][tank_name] = {
             'direct_inputs':         direct_inputs,
@@ -296,7 +334,7 @@ def print_comprehensive_analysis_summary(run):
             ('mass_efficiency', '-', 'Mass Efficiency'),
             ('volumetric_efficiency', '-', 'Volumetric Efficiency'),
             ('fuel_energy_MJ', 'MJ', 'Fuel Energy'),
-            ('ohex_energy_MJ', 'MJ', 'OHEX Energy'),
+            ('ohex_energy_MJ', 'MJ', 'Net OHEX Energy' if run.delivery else 'OHEX Energy'),
             ('ihex_energy_MJ', 'MJ', 'iHEX Energy'),
             ('total_energy_MJ', 'MJ', 'Total Energy')
         ])
@@ -350,6 +388,16 @@ def print_comprehensive_analysis_summary(run):
                 row += f"{formatted_value:<15}"
 
             print(row)
+
+    if 'consumer_ohex' in summary:
+        print("\nCONSUMER OHEX REQUIREMENTS (heating/cooling are positive magnitudes)")
+        for consumer, data in summary['consumer_ohex'].items():
+            metrics = data['total']
+            print(f"  {consumer}: net={metrics['net_energy_j'] / 3.6e6:.3f} kWh, "
+                  f"heating={metrics['heating_energy_j'] / 3.6e6:.3f} kWh, "
+                  f"cooling={metrics['cooling_energy_j'] / 3.6e6:.3f} kWh, "
+                  f"peak heating={metrics['peak_heating_w'] / 1000:.3f} kW, "
+                  f"peak cooling={metrics['peak_cooling_w'] / 1000:.3f} kW")
 
     print("\n" + "=" * 100)
     print("Comprehensive analysis summary complete")
@@ -423,6 +471,16 @@ def save_comprehensive_results(run) -> str:
     total_ihex_kwh = 0.0
     total_ohex_kwh = 0.0
     total_hex_kwh = 0.0
+    if run.delivery:
+        from toplab.post.consumer import consumer_ohex_summary
+        ohex_summary = consumer_ohex_summary(run)
+        consumer_energy = {}
+        for metrics in ohex_summary.values():
+            for index, tank_metrics in metrics["tanks"].items():
+                consumer_energy[index] = consumer_energy.get(index, 0.0) + tank_metrics.net_energy_j
+    else:
+        ohex_summary = {}
+        consumer_energy = {}
 
     per_tank_blocks = []
     for tank_index, tank_geometry in enumerate(run.tank_geometries):
@@ -445,11 +503,14 @@ def save_comprehensive_results(run) -> str:
         except Exception:
             ihex_kwh = 0.0
 
-        try:
-            qdot_ohex = calculate_ohex_requirements(run, tank_index)
-            ohex_kwh = np.trapz(np.asarray(qdot_ohex, dtype=float), times_array) / 3.6e6 if len(qdot_ohex) == data_points else 0.0
-        except Exception:
-            ohex_kwh = 0.0
+        if run.delivery:
+            ohex_kwh = consumer_energy.get(tank_index, 0.0) / 3.6e6
+        else:
+            try:
+                qdot_ohex = calculate_ohex_requirements(run, tank_index)
+                ohex_kwh = np.trapz(np.asarray(qdot_ohex, dtype=float), times_array) / 3.6e6 if len(qdot_ohex) == data_points else 0.0
+            except Exception:
+                ohex_kwh = 0.0
 
         hex_kwh = ihex_kwh + ohex_kwh
         liner_mass = float(tank_props.get('liner_mass', 0.0))
@@ -507,8 +568,18 @@ def save_comprehensive_results(run) -> str:
         block.append(_line("Final density [kg/m^3]:", _fmt(final_state.density, 2)))
         block.append(_line("Mission duration [h]:", _fmt(total_duration_s / 3600.0, 3)))
         block.append(_line("iHEX energy [kWh]:", _fmt(ihex_kwh, 3)))
-        block.append(_line("OHEX energy [kWh]:", _fmt(ohex_kwh, 3)))
-        block.append(_line("Total HEX energy [kWh]:", _fmt(hex_kwh, 3)))
+        block.append(_line("Net OHEX energy [kWh]:" if run.delivery else "OHEX energy [kWh]:",
+                           _fmt(ohex_kwh, 3)))
+        block.append(_line("Net HEX energy [kWh]:" if run.delivery else "Total HEX energy [kWh]:",
+                           _fmt(hex_kwh, 3)))
+        for name, metrics in ohex_summary.items():
+            if tank_index in metrics["tanks"]:
+                allocated = metrics["tanks"][tank_index]
+                block.append(_line(f"  {name} OHEX net [kWh]:", _fmt(allocated.net_energy_j / 3.6e6, 3)))
+                block.append(_line(f"  {name} OHEX heating [kWh]:",
+                                   _fmt(allocated.heating_energy_j / 3.6e6, 3)))
+                block.append(_line(f"  {name} OHEX cooling [kWh]:",
+                                   _fmt(allocated.cooling_energy_j / 3.6e6, 3)))
         per_tank_blocks.append("".join(block))
 
     report_lines = []
@@ -529,6 +600,35 @@ def save_comprehensive_results(run) -> str:
         report_lines.append(_line("Mission section durations [s]:", mission_duration_str))
     report_lines.append("\n")
 
+    if run.delivery:
+        report_lines.append("CONSUMER DELIVERY (sampled pressure; ideal unlimited heating/cooling)\n")
+        report_lines.append("=" * 80 + "\n")
+        for name, outcome in run.delivery.items():
+            failure = ("none" if outcome.first_failure_s is None
+                       else f"{outcome.first_failure_s:.3f} s")
+            report_lines.append(_line(f"{name} first pressure failure:", failure))
+            report_lines.append(_line(f"{name} mass delivery complete:", outcome.mass_delivery_complete))
+            report_lines.append(_line(f"{name} min pressure margin [Pa]:",
+                                      _fmt(outcome.minimum_pressure_margin_pa, 1)))
+        report_lines.append(
+            "Tank trajectories after a consumer failure assume the requested flow is still delivered.\n\n"
+        )
+        report_lines.append("CONSUMER OHEX REQUIREMENTS (ideal; sampled over simulated time)\n")
+        report_lines.append("=" * 80 + "\n")
+        report_lines.append("Heating and cooling are reported separately; cooling is a positive magnitude.\n")
+        report_lines.append("Per-tank entries below are flow-fraction allocations, not separate exchangers.\n")
+        descriptions = {sink.node_id: sink.options.get("description", "") for sink in run.config.sinks}
+        for name, metrics in ohex_summary.items():
+            total = metrics["total"]
+            description = descriptions.get(name)
+            report_lines.append(f"\n{name}" + (f" ({description})" if description else "") + "\n")
+            report_lines.append(_line("  Net energy [kWh]:", _fmt(total.net_energy_j / 3.6e6, 3)))
+            report_lines.append(_line("  Heating energy [kWh]:", _fmt(total.heating_energy_j / 3.6e6, 3)))
+            report_lines.append(_line("  Cooling energy [kWh]:", _fmt(total.cooling_energy_j / 3.6e6, 3)))
+            report_lines.append(_line("  Peak heating [kW]:", _fmt(total.peak_heating_w / 1000, 3)))
+            report_lines.append(_line("  Peak cooling [kW]:", _fmt(total.peak_cooling_w / 1000, 3)))
+        report_lines.append("\n")
+
     report_lines.append("SYSTEM TOTALS\n")
     report_lines.append("=" * 80 + "\n")
     report_lines.append(_line("Initial fuel mass [kg]:", _fmt(total_initial_mass, 2)))
@@ -543,8 +643,10 @@ def save_comprehensive_results(run) -> str:
     report_lines.append(_line("Gravimetric efficiency [-]:", _fmt(gravimetric_efficiency, 4)))
     report_lines.append(_line("Volumetric efficiency [-]:", _fmt(volumetric_efficiency, 4)))
     report_lines.append(_line("Total iHEX energy [kWh]:", _fmt(total_ihex_kwh, 3)))
-    report_lines.append(_line("Total OHEX energy [kWh]:", _fmt(total_ohex_kwh, 3)))
-    report_lines.append(_line("Total HEX energy [kWh]:", _fmt(total_hex_kwh, 3)))
+    report_lines.append(_line("Net OHEX energy [kWh]:" if run.delivery else "Total OHEX energy [kWh]:",
+                              _fmt(total_ohex_kwh, 3)))
+    report_lines.append(_line("Net HEX energy [kWh]:" if run.delivery else "Total HEX energy [kWh]:",
+                              _fmt(total_hex_kwh, 3)))
     if total_duration_s > 0:
         report_lines.append(_line("Average net fuel use [kg/s]:", _fmt(total_fuel_consumed / total_duration_s, 6)))
     report_lines.append("\n")
@@ -579,12 +681,18 @@ def save_comprehensive_results(run) -> str:
 
     with open(output_file, 'w') as f:
         f.write(report_text)
+    if run.delivery and output_config.get('save_data', False):
+        from toplab.report.consumer import export_consumer_history, export_ohex_summary
+        consumer_file = export_consumer_history(run, output_dir)
+        print(f"   Consumer requirements and ideal duties: {consumer_file}")
+        ohex_file = export_ohex_summary(run, output_dir, ohex_summary)
+        print(f"   Consumer oHEX breakdown: {ohex_file}")
 
     print(f"COMPREHENSIVE RESULTS SUMMARY:")
     print(f"   Tanks: {len(run.tank_geometries)}")
     print(f"   Fuel consumed: {total_fuel_consumed:.2f} kg")
     print(f"   Total iHEX Energy: {total_ihex_kwh:.3f} kWh")
-    print(f"   Total OHEX Energy: {total_ohex_kwh:.3f} kWh")
-    print(f"   Total HEX Energy: {total_hex_kwh:.3f} kWh")
+    print(f"   {'Net' if run.delivery else 'Total'} OHEX Energy: {total_ohex_kwh:.3f} kWh")
+    print(f"   {'Net' if run.delivery else 'Total'} HEX Energy: {total_hex_kwh:.3f} kWh")
 
     return str(output_file)

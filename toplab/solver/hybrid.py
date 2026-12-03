@@ -39,7 +39,7 @@ def integrate_with_mode_switches(
     stop_times = [[] for _ in stop_events]
     observe_events = observe_events or []
     observed_times = [[] for _ in observe_events]
-    times, states, flows, extra_rows = [], [], [], []
+    times, states, flows, extra_rows, dense_segments = [], [], [], [], []
 
     for _ in range(MAX_SWITCHES):
         switches = [s for edge in edges for s in edge.mode_switches()]
@@ -47,6 +47,8 @@ def integrate_with_mode_switches(
         sol = solver.integrate_full(t_span=(t0, t_end), y0=y0, events=events, **solver_kwargs)
         if not sol.success:
             raise RuntimeError(f"Integration failed at t={sol.t[-1]:g} s: {sol.message}")
+        if getattr(sol, "sol", None) is not None:
+            dense_segments.append((float(sol.t[0]), float(sol.t[-1]), sol.sol))
 
         # A restart repeats the switch point, which the previous segment already recorded.
         keep = slice(1, None) if times else slice(None)
@@ -83,4 +85,5 @@ def integrate_with_mode_switches(
         extras=np.concatenate(extra_rows, axis=1),
         t_events=[np.asarray(t) for t in stop_times],
         observed_events=[np.asarray(t) for t in observed_times],
+        dense_segments=dense_segments,
     )

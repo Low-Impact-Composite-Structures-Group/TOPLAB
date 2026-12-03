@@ -19,7 +19,8 @@ class StoppingCriteria:
 
     def __init__(self, volumes: Sequence[float], fluids: Sequence[str], is_gas: Sequence[bool],
                  min_pressures: Sequence[float], min_densities: Sequence[float],
-                 target_density: Optional[float] = None):
+                 target_density: Optional[float] = None,
+                 ignore_minimum_after: Optional[Sequence[Optional[float]]] = None):
         self.volumes = list(volumes)
         self.fluids = list(fluids)
         self.is_gas = list(is_gas)
@@ -27,6 +28,13 @@ class StoppingCriteria:
         self.min_densities = list(min_densities)
         self.target_density = target_density
         self.n_tanks = len(self.volumes)
+        self.ignore_minimum_after = list(ignore_minimum_after or [None] * self.n_tanks)
+        if len(self.ignore_minimum_after) != self.n_tanks:
+            raise ValueError("ignore_minimum_after must match the tank count")
+
+    def _minimum_active(self, i: int, t: float) -> bool:
+        end = self.ignore_minimum_after[i]
+        return end is None or t <= end
 
     def _pressure(self, i: int, y) -> float:
         rho = float(y[i * STATES_PER_TANK]) / max(self.volumes[i], 1e-9)
@@ -40,6 +48,8 @@ class StoppingCriteria:
 
     def _min_event(self, i: int):
         def event(t, y):
+            if not self._minimum_active(i, t):
+                return 1.0
             try:
                 return self._margin(i, y)
             except Exception:
@@ -74,6 +84,8 @@ class StoppingCriteria:
             return None
         for step in range(solution.t.size):
             for i in range(self.n_tanks):
+                if not self._minimum_active(i, float(solution.t[step])):
+                    continue
                 try:
                     violated = self._margin(i, solution.y[:, step]) < 0.0
                 except Exception:

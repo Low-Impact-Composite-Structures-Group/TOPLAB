@@ -634,13 +634,16 @@ def _run_aft_packaging(
             plot_dir.mkdir(parents=True, exist_ok=True)
 
             try:
-                static_fig = plot_aft_placement_static(
-                    result, packaging_cfg.get("scene")
-                )
-                pgf_path = plot_dir / "aft_placement_3d.pgf"
-                static_fig.savefig(pgf_path, backend="pgf")
                 import matplotlib.pyplot as plt
-                plt.close(static_fig)
+                with plt.rc_context({"pgf.texsystem": "pdflatex", "pgf.rcfonts": False}):
+                    static_fig = plot_aft_placement_static(
+                        result, packaging_cfg.get("scene")
+                    )
+                    try:
+                        pgf_path = plot_dir / "aft_placement_3d.pgf"
+                        static_fig.savefig(pgf_path, backend="pgf")
+                    finally:
+                        plt.close(static_fig)
                 if not silent:
                     print(f"  Saved 3-D PGF: {pgf_path}")
             except Exception as exc:

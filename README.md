@@ -65,6 +65,23 @@ which pdflatex
 which latexmk
 ```
 
+The aft-placement 3-D PGF export uses `pdflatex` and the LaTeX document's
+fonts rather than requiring Matplotlib's fonts to be installed system-wide.
+These settings are scoped to that export and do not change other plots.
+Checking `which pdflatex` alone does not establish that the TeX installation
+is functional. If the export reports a missing `pdflatex.fmt` or
+`mktexlsr.pl`, repair the TeX installation selected by `PATH` or put a
+working TeX installation first on `PATH`. For example, on macOS with a
+working MacPorts TeX installation, after activating `hython` run the analysis
+with:
+
+```bash
+PATH="/opt/local/bin:$PATH" python path/to/analysis_driver.py
+```
+
+An unsuccessful export can leave an incomplete `.pgf` file; regenerate it
+after correcting the TeX installation.
+
 The audited environment definition includes runtime, plotting, test, and documentation dependencies used across the repository, including plotting support (`seaborn`), YAML parsing (`pyyaml`), and LaTeX tooling for PGF/document builds.
 
 ## Tests

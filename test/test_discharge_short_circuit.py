@@ -107,6 +107,19 @@ def test_short_circuit_is_opt_in(calls, monkeypatch):
     assert not result.discharge_failed
 
 
+def test_consumer_pressure_failure_contributes_to_shortfall(calls, monkeypatch):
+    monkeypatch.setattr(_Orchestrator, "delivery", {
+        "gt": SimpleNamespace(consumer="gt", first_failure_s=900.0)
+    }, raising=False)
+    result = _evaluator(True).evaluate([0.5, 2.0])
+    assert result.discharge_failed
+    assert result.discharge_residual == pytest.approx(2700.0)
+    assert result.discharge_failure_consumer == "gt"
+    assert result.discharge_failure_reason == "insufficient delivery pressure"
+    assert constraint_vector(result)[0] == pytest.approx(0.75)
+    assert candidate_row([], [], result)["discharge_failure_consumer"] == "gt"
+
+
 def test_infeasible_placeholder_cannot_dominate_feasible():
     bad = CandidateResult(discharge_failed=True, discharge_residual=60.0)
     good = CandidateResult(eta_g=0.1, eta_v=0.1, zeta_p=0.01, packaging_feasible=True,

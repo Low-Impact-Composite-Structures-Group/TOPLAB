@@ -88,6 +88,25 @@ class Network:
             f"Mission assigned to node {node_id!r}, which is neither a tank nor a flow mixer"
         )
 
+    def consumer_targets(self, source: Optional[NodeId], consumer: NodeId) -> Dict[int, float]:
+        """Resolve a consumer through its explicitly declared tank or mixer supply."""
+        if consumer not in self._sink_ids:
+            raise ConfigError(f"Consumer {consumer!r} is not a sink")
+        if source is None:
+            raise ConfigError(f"Consumer {consumer!r} requires an explicit supply node")
+        edges = [e for e in self._edges if e.source == source and e.target == consumer
+                 and (e.connection_type or "discharge") == "discharge"]
+        if len(edges) != 1:
+            raise ConfigError(
+                f"Consumer {consumer!r} needs exactly one discharge edge from supply node {source!r}"
+            )
+        edge = edges[0]
+        if any(edge.options.get(key) for key in _COMPONENT_KEYS + ("components", "discharge_piping")):
+            raise ConfigError(
+                f"Consumer edge {edge.edge_id!r}: pressure losses and components are not yet modeled"
+            )
+        return self.demand_targets(source)
+
     # -- mixers --------------------------------------------------------------------------------
     def _incoming(self, node_id: NodeId) -> List[EdgeSpec]:
         return [e for e in self._edges if e.target == node_id]

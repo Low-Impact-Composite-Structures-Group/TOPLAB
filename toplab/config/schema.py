@@ -100,6 +100,7 @@ class MissionSpec:
     parameters: Dict[str, Any] = field(default_factory=dict)
     # Profile-specific extras such as flow_rate, duration, key for ``constant_flow``.
     options: Dict[str, Any] = field(default_factory=dict)
+    consumer: Optional[NodeId] = None
 
 
 @dataclass

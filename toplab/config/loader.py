@@ -147,7 +147,7 @@ def _parse_missions(raw: Dict[str, Any], source_path: Optional[Path]) -> List[Mi
     return [_parse_mission(m, source_path) for m in entries]
 
 
-_MISSION_KNOWN_KEYS = {"type", "profile", "ambient_temperature", "assigned_to_node", "parameters"}
+_MISSION_KNOWN_KEYS = {"type", "profile", "ambient_temperature", "assigned_to_node", "parameters", "consumer"}
 
 
 def _parse_mission(entry: Dict[str, Any], source_path: Optional[Path]) -> MissionSpec:
@@ -157,6 +157,9 @@ def _parse_mission(entry: Dict[str, Any], source_path: Optional[Path]) -> Missio
     parameters = dict(entry.get("parameters") or {})
     if parameters.get("csv_file"):
         parameters["csv_file"] = str(_resolve_csv(parameters["csv_file"], source_path))
+    for key in ("pressure_csv_file", "temperature_csv_file"):
+        if parameters.get(key):
+            parameters[key] = str(_resolve_csv(parameters[key], source_path))
 
     return MissionSpec(
         type=str(entry["type"]),
@@ -165,6 +168,7 @@ def _parse_mission(entry: Dict[str, Any], source_path: Optional[Path]) -> Missio
         assigned_to_node=entry.get("assigned_to_node"),
         parameters=parameters,
         options={k: v for k, v in entry.items() if k not in _MISSION_KNOWN_KEYS},
+        consumer=entry.get("consumer"),
     )
 
 

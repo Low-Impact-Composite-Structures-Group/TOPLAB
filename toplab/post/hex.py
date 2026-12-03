@@ -29,6 +29,15 @@ def calculate_ohex_requirements(run: RunResult, tank_index: int = 0) -> List[flo
     if not run.results:
         return []
 
+    if any(s.consumer is not None for streams in run.streams.values() for s in streams):
+        from toplab.post.consumer import consumer_heat_duties
+        duties = consumer_heat_duties(run)
+        total = np.zeros(len(run.results.times))
+        for by_tank in duties.values():
+            if tank_index in by_tank:
+                total += by_tank[tank_index]
+        return total.tolist()
+
     # Get OHEX target conditions from config
     hex_config = run.config.output_plots.get('heat_exchanger_requirements', {})
     target_temp = float(hex_config.get('ohex_target_temperature', 200.0))  # K

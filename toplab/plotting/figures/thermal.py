@@ -3,6 +3,7 @@
 
 from typing import Dict, Any, Optional, Tuple
 import matplotlib.pyplot as plt
+import numpy as np
 
 # Import seaborn styling
 from toplab.plotting.plot_style_sb import (
@@ -170,15 +171,25 @@ class ThermalFigures:
 
         # Plot oHEX requirements if available and requested
         ohex_plotted = False
+        has_consumer_ohex = bool(heat_exchanger_data.get('consumer_ohex_requirements'))
         if include_ohex and len(ohex_requirements) > 0 and len(ohex_requirements) == len(times_hours):
             # Check if we have meaningful oHEX data (not all zeros)
-            max_ohex = max(ohex_requirements) if len(ohex_requirements) > 0 else 0
+            max_ohex = max(abs(value) for value in ohex_requirements)
             if max_ohex > 1.0:  # Only plot if we have significant values (> 1W)
                 ohex_requirements_kw = [req / 1000.0 for req in ohex_requirements]
                 ohex_linestyle = '--' if self.use_greyscale else '-'
                 ax.plot(times_hours, ohex_requirements_kw, color=ohex_color, linewidth=2,
-                        linestyle=ohex_linestyle, label='OHEX')
+                        linestyle=ohex_linestyle,
+                        label='Net OHEX (all consumers)' if has_consumer_ohex else 'OHEX')
                 ohex_plotted = True
+
+        if include_ohex:
+            consumer_times = heat_exchanger_data.get('consumer_times', times_hours)
+            for consumer, requirements in heat_exchanger_data.get('consumer_ohex_requirements', {}).items():
+                if len(requirements) != len(consumer_times):
+                    raise ValueError(f"Consumer {consumer} oHEX data does not match the time axis")
+                ax.plot(consumer_times, np.asarray(requirements) / 1000.0, linewidth=1.5,
+                        linestyle=':', label=f'OHEX {consumer}')
 
         # Plot total requirements if both are available and requested
         if include_total and ohex_plotted:
@@ -187,7 +198,9 @@ class ThermalFigures:
                 total_requirements_kw = [req / 1000.0 for req in total_requirements]
                 total_linestyle = '-.' if self.use_greyscale else '--'
                 ax.plot(times_hours, total_requirements_kw, color=total_color, linewidth=2,
-                        linestyle=total_linestyle, alpha=0.8, label='Total heat exchanger requirement')
+                        linestyle=total_linestyle, alpha=0.8,
+                        label='Net total HEX requirement' if has_consumer_ohex
+                        else 'Total heat exchanger requirement')
             except Exception as e:
                 print(f"   WARNING: Could not calculate total requirements: {e}")
 

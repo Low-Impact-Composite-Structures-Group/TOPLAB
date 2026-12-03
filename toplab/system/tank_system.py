@@ -62,6 +62,7 @@ class TankSystemConfig:
     target_density: float = None         # Target density for refuel missions [kg/m³]
     outflow_demands: Dict[int, Demand] = field(default_factory=dict)  # tank_index (0-based) → discharge demand
     inflow_demands: Dict[int, Demand] = field(default_factory=dict)   # tank_index (0-based) → refuel demand
+    inspect_consumer_delivery: bool = False
 
     def __post_init__(self):
         if self.tanks is None:
@@ -283,6 +284,14 @@ class TankSystem:
             )
             for edge in self.couplings:
                 coupling = build_coupling(edge, ctx)
+                if self.config.inspect_consumer_delivery and edge.coupling_type == "proportional_split":
+                    from toplab.coupling.proportional_split import ProportionalSplitCoupling
+                    if not isinstance(coupling, ProportionalSplitCoupling):
+                        raise TypeError("Proportional split edge did not build a proportional split coupling")
+                    demand = self.config.outflow_demands.get(edge.source)
+                    if demand is None:
+                        raise ValueError(f"Proportional split {edge.edge_id!r} has no source demand")
+                    coupling.mission_demand = demand
                 self.coupling_valves.append(coupling)
                 target = "sink" if edge.target == SINK else f"Tank{edge.target+1}"
                 print(f"   🔗 {edge.coupling_type} '{edge.edge_id}': Tank{edge.source+1} → {target}")
@@ -989,7 +998,20 @@ class TankSystem:
         # Add max_step only if provided
         if max_step is not None:
             integration_params['max_step'] = max_step
+        if self.config.inspect_consumer_delivery:
+            if solver_method == "RK4_FIXED":
+                raise ValueError("Consumer delivery checks require an adaptive solver with dense output")
+            integration_params['dense_output'] = True
 
+        coupled_indices = {index for edge in self.couplings
+                           for index in (edge.source, edge.target) if index != SINK}
+        ignore_minimum_after = [
+            self.config.outflow_demands[i].duration
+            if (self.config.inspect_consumer_delivery and i not in coupled_indices
+                and i in self.config.outflow_demands)
+            else None
+            for i in range(len(self.tanks))
+        ]
         stopping = StoppingCriteria(
             volumes=[self._cached_tank_properties[i]['volume'] for i in range(len(self.tanks))],
             fluids=[self._coolprop_fluids[i] for i in range(len(self.tanks))],
@@ -997,6 +1019,7 @@ class TankSystem:
             min_pressures=[self._min_pressures.get(i, 0.0) for i in range(len(self.tanks))],
             min_densities=[self._min_densities.get(i, 0.0) for i in range(len(self.tanks))],
             target_density=self.config.target_density,
+            ignore_minimum_after=ignore_minimum_after,
         )
         integration_params['events'] = stopping.events()
 
@@ -1016,6 +1039,7 @@ class TankSystem:
         warning = stopping.truncate_if_missed(solution)
         if warning:
             self._log_summary(f"   WARNING: {warning}")
+        self.delivery_dense_segments = solution.dense_segments
         if track_dormancy:
             self.dormancy_vented_masses = solution.y[-n_tanks:, -1].copy()
             self.dormancy_vent_onsets = [

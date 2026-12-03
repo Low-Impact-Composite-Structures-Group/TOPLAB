@@ -1,6 +1,6 @@
 """Read-only bundle of everything post-processing and reporting need from a finished run."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from toplab.config import AnalysisConfig
@@ -18,3 +18,4 @@ class RunResult:
     mission_profile: Any
     tank_system: Any
     validation_results: Optional[Dict[str, Any]] = None
+    delivery: Dict[Any, Any] = field(default_factory=dict)

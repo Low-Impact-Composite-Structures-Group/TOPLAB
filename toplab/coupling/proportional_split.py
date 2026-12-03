@@ -1,9 +1,12 @@
 """Routes a fixed fraction of a tank's mission discharge to another tank."""
 
+from __future__ import annotations
+
 from toplab.config.loader import ConfigError
 from toplab.coupling.base import EdgeContext, InterTankCoupling
 from toplab.coupling.registry import register_edge
 from toplab.network.network import CouplingEdge
+from toplab.demand import Demand
 
 
 @register_edge("proportional_split")
@@ -36,6 +39,7 @@ class ProportionalSplitCoupling(InterTankCoupling):
         self.split_fraction = split_fraction
         self.mission_times = None
         self.mission_flow_rates = None
+        self.mission_demand: Demand | None = None
         self.main_conditioning_chain = []  # components applied to full Tank 1 outflow (95% path)
 
     # ------------------------------------------------------------------
@@ -62,6 +66,8 @@ class ProportionalSplitCoupling(InterTankCoupling):
         ``[times[i], times[i+1])``.  Returning the interval value (rather
         than linearly interpolating) avoids an artificial ramp from 0 at t=0.
         """
+        if self.mission_demand is not None:
+            return self.mission_demand.mass_flow(t)
         if not self.mission_times or not self.mission_flow_rates:
             return 0.0
         if t >= self.mission_times[-1]:

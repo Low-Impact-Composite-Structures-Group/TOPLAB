@@ -214,6 +214,8 @@ class CandidateResult:
     per_tank_vented_fraction: list[float] = field(default_factory=list)
     discharge_residuals: list[float] = field(default_factory=list)
     discharge_residual: float = 0.0
+    discharge_failure_consumer: str = ""
+    discharge_failure_reason: str = ""
     mission_duration_s: float = 0.0
     dormancy_residuals: list[float] = field(default_factory=list)
     dormancy_residual: float = 0.0
@@ -432,9 +434,18 @@ class CandidateEvaluator:
         tank_count = len(orchestrator.tank_geometries)
         target_s = float(orchestrator.tank_system.config.MISSION_DURATION)
         actual_s = float(discharge.times[-1])
+        failures = [outcome for outcome in getattr(orchestrator, "delivery", {}).values()
+                    if outcome.first_failure_s is not None]
+        if failures:
+            first = min(failures, key=lambda outcome: outcome.first_failure_s)
+            actual_s = min(actual_s, first.first_failure_s)
+            result.discharge_failure_consumer = str(first.consumer)
+            result.discharge_failure_reason = "insufficient delivery pressure"
         result.mission_duration_s = target_s
-        result.mission_completed = actual_s >= target_s
+        result.mission_completed = actual_s >= target_s and not failures
         result.discharge_residuals = [target_s - actual_s] * tank_count
+        if failures and actual_s >= target_s:
+            result.discharge_residuals = [1e-9] * tank_count
         result.discharge_residual = max(result.discharge_residuals, default=0.0)
         result.initial_hydrogen_masses_kg = [
             float(discharge.multi_tank_states[0].get_tank_state(i).fuel_mass) for i in range(tank_count)]
@@ -706,6 +717,8 @@ def candidate_row(variables: Sequence[DesignVariable], x: Sequence[float],
     row.update({"f_vent": candidate.f_vent, "packaging_feasible": candidate.packaging_feasible,
                 "packaging_screened": candidate.packaging_screened,
                 "feasible": candidate.feasible, "discharge_failed": candidate.discharge_failed,
+                "discharge_failure_consumer": candidate.discharge_failure_consumer,
+                "discharge_failure_reason": candidate.discharge_failure_reason,
                 "error": candidate.error or ""})
     if candidate.discharge_failed:
         # Blank cells mark quantities that were never computed (not zero results).

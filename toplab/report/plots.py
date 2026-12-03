@@ -89,6 +89,13 @@ def generate_plots(run: RunResult, save_path: str = None) -> Any:
 def generate_single_mission_plots(run: RunResult, plotter, save_path: str = None, figure_prefix: str = None):
     """Generate plots for single mission analysis."""
     figures = []
+    consumer_times = None
+    consumer_duties = {}
+    hex_options = run.config.output_plots.get('heat_exchanger_requirements', {})
+    if run.delivery and hex_options.get('enabled', False) and hex_options.get('include_ohex', True):
+        from toplab.post.consumer import consumer_heat_duties, consumer_sample_times
+        consumer_times = consumer_sample_times(run)
+        consumer_duties = consumer_heat_duties(run, consumer_times)
 
     # Check if multi-tank overlay is enabled and we have multiple tanks
     num_tanks = len(run.tank_geometries)
@@ -378,6 +385,13 @@ def generate_single_mission_plots(run: RunResult, plotter, save_path: str = None
                 'ihex_requirements': qdot_ihex,
                 'ohex_requirements': qdot_ohex
             }
+            if hex_config.get('include_ohex', True) and run.delivery:
+                heat_exchanger_data['consumer_times'] = consumer_times / 3600.0
+                heat_exchanger_data['consumer_ohex_requirements'] = {
+                    str(consumer): by_tank[tank_idx]
+                    for consumer, by_tank in consumer_duties.items()
+                    if tank_idx in by_tank
+                }
 
             xlim = hex_config.get('xlim', None)
             ylim = hex_config.get('ylim', None)

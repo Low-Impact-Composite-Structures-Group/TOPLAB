@@ -26,6 +26,7 @@ import numpy as np
 from toplab.config import AnalysisConfig, load_config
 from toplab.missions.factory import build_mission
 from toplab.missions.mission import Mission
+from toplab.missions.consumer import ConsumerRequirements
 from toplab.network import SINK, Network
 from toplab.sizing import TankDesign, size_tank
 
@@ -49,6 +50,9 @@ class Stream:
     label: str
     mission: Mission
     fraction: float = 1.0
+    consumer: Any = None
+    requirements: Optional[ConsumerRequirements] = None
+    supply_node: Any = None
 
 
 class SystemOrchestrator:
@@ -125,15 +129,32 @@ class SystemOrchestrator:
                          announce: bool = True) -> Dict[int, List[Stream]]:
         """Route every mission to the tank(s) that serve it, via the network."""
         streams: Dict[int, List[Stream]] = {}
+        consumers = set()
         for spec, mission in zip(config.missions, missions):
-            for tank_index, fraction in self.network.demand_targets(spec.assigned_to_node).items():
+            requirements = None
+            if spec.consumer is not None:
+                if spec.type.lower() != "discharge":
+                    raise ValueError(f"Consumer {spec.consumer!r} must use a discharge mission")
+                if spec.consumer in consumers:
+                    raise ValueError(f"Consumer {spec.consumer!r} has more than one mission")
+                consumers.add(spec.consumer)
+                duration = sum(section.duration for section in mission.sections)
+                requirements = ConsumerRequirements.from_parameters(spec.parameters, duration)
+                targets = self.network.consumer_targets(spec.assigned_to_node, spec.consumer)
+            else:
+                targets = self.network.demand_targets(spec.assigned_to_node)
+            for tank_index, fraction in targets.items():
+                if fraction == 0:
+                    continue
                 tank_streams = streams.setdefault(tank_index, [])
-                label = spec.parameters.get('column_name', f"Stream {len(tank_streams) + 1}")
-                tank_streams.append(Stream(label, mission, fraction))
+                label = str(spec.consumer) if spec.consumer is not None else spec.parameters.get(
+                    'column_name', f"Stream {len(tank_streams) + 1}")
+                tank_streams.append(Stream(label, mission, fraction, spec.consumer, requirements,
+                                           spec.assigned_to_node))
 
         assigned = {spec.assigned_to_node for spec in config.missions}
         for mixer_id, mixer in self.network.mixers.items():
-            if mixer_id not in assigned:
+            if mixer_id not in assigned and any(spec.type.lower() != "dormancy" for spec in config.missions):
                 raise ValueError(
                     f"Mixer node {mixer_id} has no mission: set 'assigned_to_node: {mixer_id}' "
                     f"on the mission(s) feeding it."
@@ -220,6 +241,8 @@ class SystemOrchestrator:
             target_density=target_density,
             outflow_demands=outflow_demands,
             inflow_demands=inflow_demands,
+            inspect_consumer_delivery=any(s.consumer is not None
+                                          for streams in self._streams.values() for s in streams),
         )
 
     def _build_demands(self):
@@ -301,6 +324,15 @@ class SystemOrchestrator:
         try:
             # Run the MultiTankSystem DAE simulation
             self.results = self.tank_system.run_analysis(solver_method, solver_config)
+            if self.tank_system.config.inspect_consumer_delivery:
+                from toplab.post.consumer import assess_delivery
+                self.delivery = assess_delivery(self.run_result())
+                for outcome in self.delivery.values():
+                    if outcome.first_failure_s is not None:
+                        print(f"   Consumer {outcome.consumer}: insufficient delivery pressure "
+                              f"at t={outcome.first_failure_s:.3f} s")
+            else:
+                self.delivery = {}
 
             end_time = time.time()
             wall_time = end_time - start_time
@@ -348,6 +380,12 @@ class SystemOrchestrator:
             "overall": all(b.passed(rtol) for b in balances),
             "mass_balance": balances,
         }
+        if self.delivery:
+            self.validation_results["consumer_delivery"] = self.delivery
+            self.validation_results["overall"] = (
+                self.validation_results["overall"]
+                and all(outcome.mass_delivery_complete for outcome in self.delivery.values())
+            )
 
         return self.validation_results
 
@@ -357,7 +395,7 @@ class SystemOrchestrator:
             config=self.config, network=self.network, results=self.results, designs=self.designs,
             tank_geometries=self.tank_geometries, couplings=self.couplings, streams=self._streams,
             mission_profile=self.mission_profile, tank_system=self.tank_system,
-            validation_results=self.validation_results)
+            validation_results=self.validation_results, delivery=getattr(self, "delivery", {}))
 
     # --- Delegates: derived quantities, plots and reports live outside the orchestrator ---
 
